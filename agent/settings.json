@@ -1,0 +1,40 @@
+{
+  "lastChangelogVersion": "1.10.0",
+  "defaultProvider": "kiro",
+  "defaultModel": "claude-opus-5.5",
+  "defaultThinkingLevel": "medium",
+  "hideThinkingBlock": false,
+  "enabledModels": [
+    "kiro/claude-opus-5.5",
+    "kiro/claude-sonnet-5.5",
+    "kiro/claude-haiku-5.5"
+  ],
+  "defaultTools": [
+    "read",
+    "bash",
+    "grep",
+    "find",
+    "ls",
+    "edit",
+    "write",
+    "codemode"
+  ],
+  "packages": [
+    "npm:@dietrichgebert/ponytail",
+    "git:github.com/frdlst/telepirt",
+    "git:github.com/frdlst/kiro.ts"
+  ],
+  "compaction": {
+    "modelOverrides": {
+      "kiro/claude-opus-5.5": {
+        "reserveTokens": 737856
+      },
+      "kiro/claude-sonnet-5.5": {
+        "reserveTokens": 737856
+      },
+      "kiro/claude-haiku-5.5": {
+        "reserveTokens": 737856
+      }
+    }
+  }
+}
