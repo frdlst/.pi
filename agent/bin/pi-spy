@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+# usage: pi-spy [SESSION_FILE | QUERY]
+# Follow a subagent session transcript. Without a file, pick one with fzf (QUERY prefills the search).
+import json, os, signal, subprocess, sys, time
+from datetime import datetime, timezone
+
+DIR = os.path.expanduser("~/.pi/agent/subagent-sessions")
+TTY = sys.stdout.isatty()
+sys.stdout.reconfigure(line_buffering=True)
+
+
+def c(code, s):
+    return f"\033[{code}m{s}\033[0m" if TTY else s
+
+
+def last_line(path):
+    with open(path, "rb") as f:
+        end = f.seek(0, 2)
+        n = 4096
+        while True:
+            start = max(0, end - n)
+            f.seek(start)
+            lines = f.read(end - start).rstrip(b"\n").split(b"\n")
+            if len(lines) > 1 or start == 0:
+                return lines[-1]
+            n *= 4
+
+
+def task(path):
+    with open(path) as f:
+        for line in f:
+            m = json.loads(line).get("message") or {}
+            if m.get("role") == "user":
+                content = m["content"]
+                text = content if isinstance(content, str) else " ".join(x.get("text", "") for x in content)
+                return text.removeprefix("Task: ").replace("\n", " ")
+    return ""
+
+
+def children_running():
+    # Pi overwrites its cmdline with "pi", so a subagent is recognized as a pi process spawned directly by pi
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            ppid = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1]
+            if open(f"/proc/{pid}/comm").read() == "pi\n" and open(f"/proc/{ppid}/comm").read() == "pi\n":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def state(path, running):
+    try:
+        m = json.loads(last_line(path)).get("message") or {}
+    except ValueError:  # half-written last line
+        m = {}
+    reason = m.get("stopReason") if m.get("role") == "assistant" else None
+    if reason == "stop":
+        return c("2", "done")
+    if running:
+        # shortcut: any running child marks every unfinished session live, upgrade if killed children linger
+        return c("1;32", "live")
+    return c("31", reason if reason and reason != "toolUse" else "dead")
+
+
+def pick(query):
+    files = sorted((f for f in os.listdir(DIR) if f.endswith(".jsonl")), reverse=True)
+    if not files:
+        sys.exit(f"no sessions in {DIR}")
+    running = children_running()
+    rows = []
+    for f in files:
+        p = os.path.join(DIR, f)
+        when = datetime.strptime(f[:19], "%Y-%m-%dT%H-%M-%S").replace(tzinfo=timezone.utc).astimezone().strftime("%m-%d %H:%M")
+        rows.append(f"{p}\t{state(p, running)}\t{when}\t{task(p)[:200]}")
+    out = subprocess.run(["fzf", "--ansi", "--no-sort", "--delimiter=\t", "--with-nth=2..", f"--query={query}"],
+                         input="\n".join(rows), stdout=subprocess.PIPE, text=True)
+    if out.returncode:
+        sys.exit(out.returncode)
+    return out.stdout.split("\t", 1)[0]
+
+
+def clip(text, n=15):
+    lines = text.rstrip("\n").split("\n")
+    return "\n".join(lines[:n]) + (c("2", f"\n… +{len(lines) - n} lines") if len(lines) > n else "")
+
+
+def show(d):
+    t = d["type"]
+    if t == "session":
+        return print(c("2", f"session {d['id']} in {d.get('cwd')}"))
+    if t != "message":
+        return print(c("2", f"[{t}]"))
+    m = d["message"]
+    role = m["role"]
+    content = m["content"]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    if role == "system":
+        return print(c("2", f"[system prompt, {sum(len(v) for v in m.get('sections', {}).values())} chars]"))
+    if role == "user":
+        return print(c("1;36", "▶ user\n") + "\n".join(x.get("text", "") for x in content))
+    if role == "toolResult":
+        text = "\n".join(x.get("text", "") for x in content if x["type"] == "text")
+        return print(c("31" if m.get("isError") else "2", clip(text)))
+    for x in content:
+        if x["type"] == "thinking":
+            print(c("2;3", x["thinking"]))
+        elif x["type"] == "text":
+            print(c("1", x["text"]))
+        elif x["type"] == "toolCall":
+            print(c("33", f"→ {x['name']} ") + json.dumps(x["arguments"], ensure_ascii=False)[:500])
+    if m.get("stopReason") not in (None, "toolUse"):
+        print(c("2", f"[{m['stopReason']}{': ' + m['errorMessage'] if m.get('errorMessage') else ''}]"))
+
+
+def follow(path):
+    with open(path) as f:
+        buf = ""
+        while True:
+            line = f.readline()
+            if not line:
+                time.sleep(0.5)
+                continue
+            buf += line
+            if buf.endswith("\n"):
+                show(json.loads(buf))
+                buf = ""
+
+
+arg = sys.argv[1] if len(sys.argv) > 1 else ""
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+follow(arg if os.path.isfile(arg) else pick(arg))
